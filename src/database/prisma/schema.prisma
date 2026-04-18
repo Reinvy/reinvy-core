@@ -1,0 +1,62 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+    provider = "prisma-client-js"
+}
+
+datasource db {
+    provider = "postgresql"
+    url      = env("DATABASE_URL")
+}
+
+model Conversation {
+    id         String   @id @default(uuid())
+    user_id    String
+    source     String
+    role       String // "user" | "assistant"
+    content    String
+    tokens     Int?
+    created_at DateTime @default(now())
+
+    @@index([user_id, source, created_at])
+    @@map("conversations")
+}
+
+model Summary {
+    id         String   @id @default(uuid())
+    user_id    String
+    source     String
+    summary    String
+    updated_at DateTime @updatedAt
+
+    @@unique([user_id, source])
+    @@map("summaries")
+}
+
+model UserConfig {
+    user_id     String
+    source      String
+    model       String   @default("mistralai/mistral-7b-instruct")
+    personality String   @default("friendly")
+    max_context Int      @default(10)
+    language    String   @default("id")
+    updated_at  DateTime @updatedAt
+
+    @@id([user_id, source])
+    @@map("user_config")
+}
+
+model Usage {
+    id            String   @id @default(uuid())
+    user_id       String
+    source        String
+    tokens_input  Int
+    tokens_output Int
+    model         String
+    cost_usd      Decimal  @db.Decimal(10, 8)
+    created_at    DateTime @default(now())
+
+    @@index([user_id, source, created_at])
+    @@map("usage")
+}

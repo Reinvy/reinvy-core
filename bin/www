@@ -1,90 +1,77 @@
 #!/usr/bin/env node
 
-/**
- * Module dependencies.
- */
+// Must be first — load environment variables before anything else
+require("dotenv").config();
 
-var app = require('../app');
-var debug = require('debug')('reinvy-core:server');
-var http = require('http');
+const http = require("http");
+const config = require("../src/config/config");
+const logger = require("../src/utils/logger");
+const app = require("../app");
 
-/**
- * Get port from environment and store in Express.
- */
+// ─── Initialize infrastructure connections ──────────────────────────────────
+async function init() {
+  // Prisma
+  const { PrismaClient } = require("@prisma/client");
+  const prisma = new PrismaClient();
+  await prisma.$connect();
+  logger.info("Database connected");
 
-var port = normalizePort(process.env.PORT || '3000');
-app.set('port', port);
+  // Redis
+  const Redis = require("ioredis");
+  const redis = new Redis(config.REDIS_URL, {
+    maxRetriesPerRequest: 3,
+    lazyConnect: false,
+  });
+  redis.on("error", (err) =>
+    logger.error("Redis error", { error: err.message }),
+  );
+  await redis.ping();
+  logger.info("Redis connected");
 
-/**
- * Create HTTP server.
- */
+  // Inject into health route
+  const healthRouter = require("../src/api/routes/health.route");
+  healthRouter.setPrisma(prisma);
+  healthRouter.setRedis(redis);
 
-var server = http.createServer(app);
+  // Make available globally for other modules
+  app.locals.prisma = prisma;
+  app.locals.redis = redis;
 
-/**
- * Listen on provided port, on all network interfaces.
- */
+  // Mount remaining routes (they depend on infra being ready)
+  app.mountRoutes();
 
-server.listen(port);
-server.on('error', onError);
-server.on('listening', onListening);
-
-/**
- * Normalize a port into a number, string, or false.
- */
-
-function normalizePort(val) {
-  var port = parseInt(val, 10);
-
-  if (isNaN(port)) {
-    // named pipe
-    return val;
-  }
-
-  if (port >= 0) {
-    // port number
-    return port;
-  }
-
-  return false;
+  return { prisma, redis };
 }
 
-/**
- * Event listener for HTTP server "error" event.
- */
+// ─── Start server ────────────────────────────────────────────────────────────
+async function start() {
+  const { prisma, redis } = await init();
 
-function onError(error) {
-  if (error.syscall !== 'listen') {
-    throw error;
-  }
+  const server = http.createServer(app);
+  server.listen(config.PORT, () => {
+    logger.info(`reinvy-core listening on port ${config.PORT}`, {
+      env: config.NODE_ENV,
+    });
+  });
 
-  var bind = typeof port === 'string'
-    ? 'Pipe ' + port
-    : 'Port ' + port;
+  // ─── Graceful Shutdown ─────────────────────────────────────────────────────
+  const shutdown = async (signal) => {
+    logger.info(`${signal} received — shutting down gracefully`);
+    server.close(async () => {
+      await prisma.$disconnect();
+      redis.disconnect();
+      logger.info("Shutdown complete");
+      process.exit(0);
+    });
+    // Force exit after 10s
+    setTimeout(() => process.exit(1), 10000);
+  };
 
-  // handle specific listen errors with friendly messages
-  switch (error.code) {
-    case 'EACCES':
-      console.error(bind + ' requires elevated privileges');
-      process.exit(1);
-      break;
-    case 'EADDRINUSE':
-      console.error(bind + ' is already in use');
-      process.exit(1);
-      break;
-    default:
-      throw error;
-  }
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
-/**
- * Event listener for HTTP server "listening" event.
- */
-
-function onListening() {
-  var addr = server.address();
-  var bind = typeof addr === 'string'
-    ? 'pipe ' + addr
-    : 'port ' + addr.port;
-  debug('Listening on ' + bind);
-}
+start().catch((err) => {
+  console.error("Failed to start reinvy-core:", err);
+  process.exit(1);
+});
