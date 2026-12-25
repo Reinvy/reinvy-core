@@ -37,8 +37,7 @@ async function init() {
   app.locals.prisma = prisma;
   app.locals.redis = redis;
 
-  // Mount remaining routes (they depend on infra being ready)
-  app.mountRoutes();
+  require("../src/events/outbox").start(prisma,redis);
 
   return { prisma, redis };
 }

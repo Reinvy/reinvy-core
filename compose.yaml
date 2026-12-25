@@ -1,0 +1,66 @@
+name: reinvy-local
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: reinvy-local
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+  core:
+    build: .
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    environment:
+      PORT: 3001
+      NODE_ENV: development
+      DATABASE_URL: postgresql://postgres:reinvy-local@db:5432/postgres
+      REDIS_URL: redis://redis:6379
+      SERVICE_KEYS: api:local-gateway,telegram:local-telegram,discord:local-discord
+      PROVIDER: mock
+    command: ["sh","-c","./node_modules/.bin/prisma migrate deploy && exec node bin/www"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3001/api/v1/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      retries: 20
+  gateway:
+    build: ../reinvy-gateway
+    ports: ["127.0.0.1:3210:3000"]
+    depends_on:
+      core: {condition: service_healthy}
+    environment:
+      API_KEYS: demo:demo-local-only
+      JWT_SECRET: local-compose-only-replace-me
+      REINVY_CORE_URL: http://core:3001
+      REINVY_SERVICE_KEY: local-gateway
+  telegram:
+    profiles: [telegram]
+    build: ../reinvy-telegram
+    depends_on:
+      core: {condition: service_healthy}
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      REINVY_CORE_URL: http://core:3001
+      REINVY_SERVICE_KEY: local-telegram
+  discord:
+    profiles: [discord]
+    build: ../reinvy-discord
+    depends_on:
+      core: {condition: service_healthy}
+    environment:
+      DISCORD_TOKEN: ${DISCORD_TOKEN:-}
+      DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID:-}
+      REINVY_CORE_URL: http://core:3001
+      REINVY_SERVICE_KEY: local-discord
+volumes:
+  dbdata: {}

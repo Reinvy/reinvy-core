@@ -2,61 +2,112 @@
 // learn more about it in the docs: https://pris.ly/d/prisma-schema
 
 generator client {
-    provider = "prisma-client-js"
+  provider = "prisma-client-js"
 }
 
 datasource db {
-    provider = "postgresql"
-    url      = env("DATABASE_URL")
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
 }
 
 model Conversation {
-    id         String   @id @default(uuid())
-    user_id    String
-    source     String
-    role       String // "user" | "assistant"
-    content    String
-    tokens     Int?
-    created_at DateTime @default(now())
+  ordinal    Int      @default(autoincrement())
+  id         String   @id @default(uuid())
+  user_id    String
+  source     String
+  role       String // "user" | "assistant"
+  content    String
+  tokens     Int?
+  created_at DateTime @default(now())
 
-    @@index([user_id, source, created_at])
-    @@map("conversations")
+  @@index([user_id, source, created_at])
+  @@map("conversations")
 }
 
 model Summary {
-    id         String   @id @default(uuid())
-    user_id    String
-    source     String
-    summary    String
-    updated_at DateTime @updatedAt
+  id         String   @id @default(uuid())
+  user_id    String
+  source     String
+  summary    String
+  updated_at DateTime @updatedAt
 
-    @@unique([user_id, source])
-    @@map("summaries")
+  @@unique([user_id, source])
+  @@map("summaries")
 }
 
 model UserConfig {
-    user_id     String
-    source      String
-    model       String   @default("mistralai/mistral-7b-instruct")
-    personality String   @default("friendly")
-    max_context Int      @default(10)
-    language    String   @default("id")
-    updated_at  DateTime @updatedAt
+  user_id     String
+  source      String
+  model       String   @default("mistralai/mistral-7b-instruct")
+  personality String   @default("friendly")
+  max_context Int      @default(10)
+  language    String   @default("id")
+  updated_at  DateTime @updatedAt
 
-    @@id([user_id, source])
-    @@map("user_config")
+  @@id([user_id, source])
+  @@map("user_config")
 }
 
 model Usage {
-    id            String   @id @default(uuid())
-    user_id       String
-    source        String
-    tokens_input  Int
-    tokens_output Int
-    model         String
-    cost_usd      Decimal  @db.Decimal(10, 8)
-    created_at    DateTime @default(now())
+  id            String   @id @default(uuid())
+  user_id       String
+  source        String
+  tokens_input  Int
+  tokens_output Int
+  model         String
+  cost_usd      Decimal  @db.Decimal(10, 8)
+  created_at    DateTime @default(now())
 
-    @@index([user_id, source, created_at])
-    @@map("usage")
+  @@index([user_id, source, created_at])
+  @@map("usage")
+}
+
+model Session {
+  id       String   @id @default(uuid())
+  owner    String
+  room     String
+  name     String
+  revision Int      @default(0)
+  updated  DateTime @updatedAt
+
+  @@unique([owner, room, name])
+}
+
+model Receipt {
+  session     String
+  key         String
+  fingerprint String
+  result      Json?
+  created     DateTime @default(now())
+
+  @@id([session, key])
+  @@index([created])
+}
+
+model Item {
+  repeat     String?
+  zone       String    @default("UTC")
+  lease      String?
+  leaseUntil DateTime?
+  id         String    @id @default(uuid())
+  owner      String
+  room       String
+  kind       String
+  title      String
+  content    String
+  due        DateTime?
+  state      String    @default("active")
+  created    DateTime  @default(now())
+
+  @@index([owner, room, kind])
+  @@index([kind, state, due])
+}
+
+model Outbox {
+  attempts Int      @default(0)
+  retryAt  DateTime @default(now())
+  id       String   @id @default(uuid())
+  channel  String
+  payload  Json
+  created  DateTime @default(now())
 }

@@ -1,80 +1,86 @@
-const express = require("express");
+const router = require("express").Router();
 const { z } = require("zod");
-const router = express.Router();
-const authMiddleware = require("../middlewares/auth.middleware");
-const sanitizeMiddleware = require("../middlewares/sanitize.middleware");
+const auth = require("../middlewares/auth.middleware");
 const {
-  userRateLimit,
   serviceRateLimit,
+  userRateLimit,
 } = require("../middlewares/rateLimit.middleware");
 const { processChat } = require("../../core/orchestrator/orchestrator");
 const { ValidationError } = require("../../utils/errors");
-
-const chatSchema = z.object({
-  user_id: z.string().min(1, "user_id is required"),
-  source: z.string().min(1, "source is required"),
-  message: z.string().min(1, "message is required"),
-  model: z.string().optional(),
+const schema = z.object({
+  message: z
+    .string()
+    .trim()
+    .min(1)
+    .max(4000)
+    .refine((s) => !s.includes("\0")),
+  model: z.string().max(100).optional(),
+  language: z
+    .string()
+    .regex(/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/)
+    .optional(),
   personality: z.enum(["friendly", "formal", "expert", "concise"]).optional(),
-  language: z.string().optional(),
   options: z
     .object({
       max_context: z.number().int().min(1).max(50).optional(),
-      response_style: z.string().optional(),
       temperature: z.number().min(0).max(2).optional(),
     })
     .optional(),
+  temporary: z.boolean().optional(),
+  research: z.boolean().optional(),
+  image: z
+    .string()
+    .max(2800000)
+    .regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/)
+    .optional(),
 });
-
 router.post(
-  "/",
-  authMiddleware,
-  sanitizeMiddleware,
+  ["/", "/stream"],
+  auth,
   serviceRateLimit,
   userRateLimit,
   async (req, res, next) => {
+    const controller = new AbortController();
+    res.on("close", () => controller.abort());
+    const send = (event, data) => {
+      if (!res.headersSent)
+        res.set({
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          "X-Accel-Buffering": "no",
+        });
+      res.write("event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n");
+    };
     try {
-      const parsed = chatSchema.safeParse(req.body);
-      if (!parsed.success) {
-        return next(new ValidationError(parsed.error.errors[0].message));
-      }
-
-      const {
-        user_id,
-        source,
-        message,
-        model,
-        personality,
-        language,
-        options,
-      } = parsed.data;
-      const { prisma, redis } = req.app.locals;
-
-      const result = await processChat({
-        user_id,
-        source,
-        message,
-        model,
-        personality,
-        language,
-        options,
-        prisma,
-        redis,
-      });
-
-      res.json({
-        success: true,
-        data: {
-          reply: result.reply,
-          model_used: result.model_used,
-          tokens: result.tokens,
-          session_id: result.session_id,
+      const parsed = schema.safeParse(req.body);
+      const key = req.get("Idempotency-Key");
+      if (
+        !parsed.success ||
+        (key && !/^[\w.:-]{1,128}$/.test(key)) ||
+        (key && parsed.data.temporary)
+      )
+        throw new ValidationError("Invalid chat parameters");
+      const stream = req.path === "/stream";
+      const data = await processChat(
+        req.app.locals.prisma,
+        req.scope,
+        parsed.data,
+        {
+          key,
+          signal: controller.signal,
+          onDelta: stream ? (text) => send("delta", { text }) : undefined,
         },
-      });
-    } catch (err) {
-      next(err);
+      );
+      if (stream) {
+        send("done", data);
+        res.end();
+      } else res.json({ success: true, data });
+    } catch (e) {
+      if (res.headersSent) {
+        send("error", { code: e.code || "STREAM_FAILED" });
+        res.end();
+      } else next(e);
     }
   },
 );
-
 module.exports = router;

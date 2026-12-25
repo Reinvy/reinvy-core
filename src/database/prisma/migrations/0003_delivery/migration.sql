@@ -1,0 +1,9 @@
+-- AlterTable
+ALTER TABLE "Item" ADD COLUMN     "lease" TEXT,
+ADD COLUMN     "leaseUntil" TIMESTAMP(3),
+ADD COLUMN     "repeat" TEXT,
+ADD COLUMN     "zone" TEXT NOT NULL DEFAULT 'UTC';
+
+-- AlterTable
+ALTER TABLE "Outbox" ADD COLUMN     "attempts" INTEGER NOT NULL DEFAULT 0,
+ADD COLUMN     "retryAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;

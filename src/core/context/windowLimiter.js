@@ -1,14 +1,18 @@
-/**
- * Trim messages array to maxContext from the end (keep most recent).
- * @param {Array<{role: string, content: string}>} messages
- * @param {number} maxContext
- * @returns {Array<{role: string, content: string}>}
- */
-function limitMessages(messages, maxContext) {
-  if (!Array.isArray(messages) || messages.length <= maxContext) {
-    return messages;
+const { estimateTokens } = require("../token/tokenManager");
+// Keep a continuous suffix of the most recent turns within the history allowance.
+function limitMessages(messages, maxContext, budget = 6000) {
+  const selected = [];
+  for (const message of messages.slice(-maxContext).reverse()) {
+    const cost =
+      4 +
+      Math.max(
+        estimateTokens(message.content),
+        Math.ceil(message.content.length / 3),
+      );
+    if (cost > budget) break;
+    selected.unshift(message);
+    budget -= cost;
   }
-  return messages.slice(messages.length - maxContext);
+  return selected;
 }
-
 module.exports = { limitMessages };

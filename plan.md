@@ -1,5 +1,7 @@
 # 🗺️ reinvy-core — Implementation Plan
 
+> Implementasi lintas repo berlangsung di feat/reinvy-ecosystem. Lihat README.md dan test/ untuk status aktual. Tabel awal di bawah adalah rencana historis.
+
 > **Tipe:** Core Service — AI Engine  
 > **Posisi:** Tidak bergantung ke repo Reinvy lain. Bergantung ke: PostgreSQL, Redis, LLM Provider API.  
 > **Referensi:** [Root plan.md](../plan.md) | [PRD](prd.md)

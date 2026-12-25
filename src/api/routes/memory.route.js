@@ -1,77 +1,45 @@
-const express = require("express");
-const router = express.Router();
-const authMiddleware = require("../middlewares/auth.middleware");
-const { getHistory, clearHistory } = require("../../core/memory/memoryEngine");
-const { publishMemoryCleared } = require("../../events/redisPublisher");
+const router = require("express").Router();
+const auth = require("../middlewares/auth.middleware");
+const {
+  getSession,
+  getHistory,
+  clearHistory,
+} = require("../../core/memory/memoryEngine");
+const { ValidationError } = require("../../utils/errors");
 
-// GET /api/v1/memory/:user_id
-router.get("/:user_id", authMiddleware, async (req, res, next) => {
+router.get("/:user_id", auth, async (req, res, next) => {
   try {
-    const { user_id } = req.params;
-    const limit = parseInt(req.query.limit) || 20;
-    const source = req.query.source;
-    const { prisma, redis } = req.app.locals;
-
-    const messages = await getHistory({
-      user_id,
-      source: source || "%",
-      limit,
-      prisma,
-      redis,
-    });
-
-    // Get summary
-    let summary = null;
-    try {
-      if (source) {
-        const summaryRecord = await prisma.summary.findUnique({
-          where: { user_id_source: { user_id, source } },
-        });
-        summary = summaryRecord?.summary || null;
-      }
-    } catch {
-      /* non-fatal */
-    }
-
-    const totalCount = await prisma.conversation.count({
-      where: { user_id, ...(source ? { source } : {}) },
-    });
-
+    const db = req.app.locals.prisma;
+    const limit = Number(req.query.limit ?? 20);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100)
+      throw new ValidationError("Limit must be 1–100");
+    const session = await getSession(db, req.scope);
+    const where = { user_id: session.owner, source: session.id };
+    const [messages, total_messages, summary] = await Promise.all([
+      getHistory(db, session, limit),
+      db.conversation.count({ where }),
+      db.summary.findUnique({ where: { user_id_source: where } }),
+    ]);
     res.json({
       success: true,
-      data: { user_id, messages, summary, total_messages: totalCount },
+      data: {
+        messages,
+        total_messages,
+        summary: summary?.summary ?? null,
+        user_id: session.owner,
+        session_id: session.id,
+      },
     });
-  } catch (err) {
-    next(err);
+  } catch (e) {
+    next(e);
   }
 });
-
-// DELETE /api/v1/memory/:user_id
-router.delete("/:user_id", authMiddleware, async (req, res, next) => {
+router.delete("/:user_id", auth, async (req, res, next) => {
   try {
-    const { user_id } = req.params;
-    const source = req.query.source || "all";
-    const { prisma, redis } = req.app.locals;
-
-    if (source === "all") {
-      // Clear all sources for this user
-      await prisma.conversation.deleteMany({ where: { user_id } });
-      await prisma.summary.deleteMany({ where: { user_id } });
-    } else {
-      await clearHistory({ user_id, source, prisma, redis });
-    }
-
-    // Publish event
-    try {
-      await publishMemoryCleared({ user_id, source });
-    } catch {
-      /* non-fatal */
-    }
-
-    res.json({ success: true, message: `Memory cleared for ${user_id}` });
-  } catch (err) {
-    next(err);
+    await clearHistory(req.app.locals.prisma, req.scope);
+    res.json({ success: true, message: "Memory cleared" });
+  } catch (e) {
+    next(e);
   }
 });
-
 module.exports = router;

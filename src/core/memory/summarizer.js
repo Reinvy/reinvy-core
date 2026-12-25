@@ -1,74 +1,73 @@
-const providerLayer = require("../provider/providerLayer");
+const { complete } = require("../provider/providerLayer");
+const { advance } = require("./memoryEngine");
 const config = require("../../config/config");
-const logger = require("../../utils/logger");
+const { calculateCost } = require("../token/costTracker");
 
-const SUMMARIZE_THRESHOLD = 30; // summarize when history exceeds this
-const SUMMARIZE_BATCH = 20; // how many old messages to summarize
-
-/**
- * Summarize oldest messages if conversation history is too long.
- * @param {{ user_id: string, source: string, prisma: object }} params
- */
-async function summarizeIfNeeded({ user_id, source, prisma }) {
-  const count = await prisma.conversation.count({ where: { user_id, source } });
-
-  if (count <= SUMMARIZE_THRESHOLD) return;
-
-  // Get the oldest SUMMARIZE_BATCH messages
-  const oldMessages = await prisma.conversation.findMany({
-    where: { user_id, source },
-    orderBy: { created_at: "asc" },
-    take: SUMMARIZE_BATCH,
+async function summarize(db, id) {
+  const session = await db.session.findUnique({ where: { id } });
+  if (!session) return;
+  const where = { user_id: session.owner, source: id };
+  const count = await db.conversation.count({ where });
+  if (count <= 60) return;
+  const rows = await db.conversation.findMany({
+    where,
+    orderBy: { ordinal: "asc" },
+    take: 20,
   });
-
-  if (oldMessages.length === 0) return;
-
-  // Format them for summarization
-  const conversationText = oldMessages
-    .map((m) => `${m.role}: ${m.content}`)
-    .join("\n");
-
-  try {
-    const summaryResult = await providerLayer.complete({
-      model: config.DEFAULT_MODEL,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a conversation summarizer. Create a concise summary of the following conversation that preserves key context, decisions, and important information. Be brief.",
-        },
-        {
-          role: "user",
-          content: `Summarize this conversation:\n\n${conversationText}`,
-        },
-      ],
-      options: { max_tokens: 500 },
+  const prior = await db.summary.findUnique({
+    where: { user_id_source: where },
+  });
+  const model = config.DEFAULT_MODEL;
+  await require("../token/quota").checkBudget(db, {
+    owner: session.owner,
+    source: session.room.split(":")[0],
+  });
+  const { content, tokens } = await complete({
+    model,
+    messages: [
+      {
+        role: "system",
+        content:
+          "Summarize the following transcript and previous summary. Keep decisions and key facts.",
+      },
+      {
+        role: "user",
+        content: [
+          prior?.summary,
+          ...rows.map((x) => x.role + ": " + x.content),
+        ].join("\n"),
+      },
+    ],
+    options: { max_tokens: 500 },
+  });
+  const cost_usd = ["mock", "ollama"].includes(config.PROVIDER)
+    ? 0
+    : calculateCost({
+        model,
+        tokens_input: tokens.input,
+        tokens_output: tokens.output,
+      });
+  await db.$transaction(async (tx) => {
+    await advance(tx, session);
+    const summary = content.slice(0, 4000);
+    await tx.summary.upsert({
+      where: { user_id_source: where },
+      create: { ...where, summary },
+      update: { summary },
     });
-
-    // Upsert summary
-    await prisma.summary.upsert({
-      where: { user_id_source: { user_id, source } },
-      update: { summary: summaryResult.content },
-      create: { user_id, source, summary: summaryResult.content },
+    await tx.conversation.deleteMany({
+      where: { id: { in: rows.map((row) => row.id) } },
     });
-
-    // Delete the summarized messages
-    const ids = oldMessages.map((m) => m.id);
-    await prisma.conversation.deleteMany({ where: { id: { in: ids } } });
-
-    logger.info("Conversation summarized", {
-      user_id,
-      source,
-      messages_summarized: ids.length,
+    await tx.usage.create({
+      data: {
+        user_id: session.owner,
+        source: session.room.split(":")[0],
+        model,
+        tokens_input: tokens.input,
+        tokens_output: tokens.output,
+        cost_usd,
+      },
     });
-  } catch (err) {
-    // Non-fatal — summarization failure should not block chat
-    logger.warn("Summarization failed", {
-      user_id,
-      source,
-      error: err.message,
-    });
-  }
+  });
 }
-
-module.exports = { summarizeIfNeeded };
+module.exports = { summarize };

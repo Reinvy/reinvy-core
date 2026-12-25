@@ -1,14 +1,13 @@
 const express = require("express");
 const { v4: uuidv4 } = require("uuid");
 const logger = require("./src/utils/logger");
-const { AppError } = require("./src/utils/errors");
 
 const healthRouter = require("./src/api/routes/health.route");
 
 const app = express();
 
 // ─── Body Parsing ───────────────────────────────────────────────────────────
-app.use(express.json({ limit: "10kb" }));
+app.use(express.json({ limit: "4mb" }));
 app.use(express.urlencoded({ extended: false }));
 
 // ─── Request Logger ─────────────────────────────────────────────────────────
@@ -19,7 +18,7 @@ app.use((req, res, next) => {
     logger.info("HTTP request", {
       request_id: req.requestId,
       method: req.method,
-      path: req.path,
+      path: req.originalUrl.split("?")[0].split("/").slice(0, 4).join("/"),
       status: res.statusCode,
       latency_ms: Date.now() - start,
     });
@@ -30,17 +29,20 @@ app.use((req, res, next) => {
 // ─── Routes ─────────────────────────────────────────────────────────────────
 app.use("/api/v1/health", healthRouter);
 
-// Placeholder for future routes (mounted in bin/www after init)
-app.mountRoutes = function () {
-  const chatRouter = require("./src/api/routes/chat.route");
-  const memoryRouter = require("./src/api/routes/memory.route");
-  const configRouter = require("./src/api/routes/config.route");
-  const usageRouter = require("./src/api/routes/usage.route");
-  app.use("/api/v1/chat", chatRouter);
-  app.use("/api/v1/memory", memoryRouter);
-  app.use("/api/v1/config", configRouter);
-  app.use("/api/v1/usage", usageRouter);
-};
+app.get("/live", (_, res) => res.json({ status: "ok" }));
+for (const resource of [
+  "chat",
+  "memory",
+  "config",
+  "usage",
+  "workspace",
+  "deliveries",
+]) {
+  app.use(
+    "/api/v1/" + resource,
+    require("./src/api/routes/" + resource + ".route"),
+  );
+}
 
 // ─── 404 Handler ────────────────────────────────────────────────────────────
 app.use((req, res) => {
@@ -56,6 +58,13 @@ app.use((req, res) => {
 // ─── Global Error Handler ───────────────────────────────────────────────────
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
+  if (err.type === "entity.parse.failed" || err.type === "entity.too.large")
+    return res
+      .status(err.status)
+      .json({
+        success: false,
+        error: { code: "INVALID_BODY", message: "Invalid body" },
+      });
   if (err.isOperational) {
     return res.status(err.statusCode).json({
       success: false,

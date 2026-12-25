@@ -7,10 +7,16 @@ const config = require("../../config/config");
 
 const configUpdateSchema = z
   .object({
-    model: z.string().optional(),
+    model: z
+      .string()
+      .refine((m) => config.MODELS.has(m))
+      .optional(),
     personality: z.enum(["friendly", "formal", "expert", "concise"]).optional(),
     max_context: z.number().int().min(1).max(50).optional(),
-    language: z.string().min(2).max(10).optional(),
+    language: z
+      .string()
+      .regex(/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/)
+      .optional(),
   })
   .strict();
 
@@ -25,7 +31,7 @@ const DEFAULT_CONFIG = {
 router.get("/:user_id", authMiddleware, async (req, res, next) => {
   try {
     const { user_id } = req.params;
-    const source = req.query.source || "default";
+    const source = req.scope.room;
     const { prisma } = req.app.locals;
 
     const record = await prisma.userConfig.findUnique({
@@ -51,7 +57,7 @@ router.get("/:user_id", authMiddleware, async (req, res, next) => {
 router.put("/:user_id", authMiddleware, async (req, res, next) => {
   try {
     const { user_id } = req.params;
-    const source = req.query.source || req.body.source || "default";
+    const source = req.scope.room;
     const { prisma } = req.app.locals;
 
     const parsed = configUpdateSchema.safeParse(req.body);

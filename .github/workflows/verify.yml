@@ -1,0 +1,38 @@
+name: verify
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: {POSTGRES_PASSWORD: test}
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
+      REDIS_URL: redis://localhost:6379
+      SERVICE_KEYS: api:local-gateway,telegram:local-telegram,discord:local-discord
+      PROVIDER: mock
+      PORT: 3101
+      NODE_ENV: test
+      RUN_INTEGRATION: "1"
+      CORE_TEST_URL: http://127.0.0.1:3101
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - run: npm ci
+      - run: |
+          npx prisma generate
+          npx prisma migrate deploy
+          node bin/www &
+          curl --retry 10 --retry-delay 1 --retry-connrefused --fail "$CORE_TEST_URL/api/v1/health"
+          npm test
+      - run: docker build .

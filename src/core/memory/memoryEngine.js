@@ -1,88 +1,45 @@
-const { setSession, deleteSession } = require("./sessionStore");
-const logger = require("../../utils/logger");
+const { AppError } = require("../../utils/errors");
 
-const CACHE_TTL = 86400; // 24 hours
-
-function cacheKey(user_id, source) {
-  return `ctx:${user_id}:${source}`;
-}
-
-/**
- * Save a single message to the conversation history.
- * Also invalidates the Redis context cache.
- */
-async function saveMessage({
-  user_id,
-  source,
-  role,
-  content,
-  tokens,
-  prisma,
-  redis,
-}) {
-  await prisma.conversation.create({
-    data: { user_id, source, role, content, tokens: tokens || null },
+async function getSession(db, { owner, room, name }) {
+  const key = { owner, room, name };
+  return db.session.upsert({
+    where: { owner_room_name: key },
+    create: key,
+    update: { name },
   });
-
-  // Invalidate cache so next context load is fresh
-  try {
-    const key = cacheKey(user_id, source);
-    await deleteSession(key);
-  } catch {
-    // Non-fatal
-  }
 }
-
-/**
- * Get conversation history — cache-first.
- */
-async function getHistory({ user_id, source, limit = 20, prisma, redis }) {
-  const key = cacheKey(user_id, source);
-
-  // Try Redis cache
-  try {
-    const cached = await redis.get(key);
-    if (cached) {
-      const messages = JSON.parse(cached);
-      return messages.slice(-limit);
-    }
-  } catch {
-    // Cache miss
-  }
-
-  // Load from DB
-  const records = await prisma.conversation.findMany({
-    where: { user_id, source },
-    orderBy: { created_at: "asc" },
+async function getHistory(db, session, limit) {
+  const messages = await db.conversation.findMany({
+    where: { user_id: session.owner, source: session.id },
+    orderBy: { ordinal: "desc" },
     take: limit,
     select: { role: true, content: true, created_at: true },
   });
-
-  // Cache result
-  try {
-    await redis.setex(key, CACHE_TTL, JSON.stringify(records));
-  } catch {
-    // Non-fatal
-  }
-
-  return records;
+  return messages.reverse();
 }
-
-/**
- * Clear all conversation history and summary for a user.
- */
-async function clearHistory({ user_id, source, prisma, redis }) {
-  await prisma.conversation.deleteMany({ where: { user_id, source } });
-  await prisma.summary.deleteMany({ where: { user_id, source } });
-
-  // Invalidate cache
-  try {
-    await deleteSession(cacheKey(user_id, source));
-  } catch {
-    // Non-fatal
-  }
-
-  logger.info("Memory cleared", { user_id, source });
+async function advance(tx, session) {
+  const { count } = await tx.session.updateMany({
+    where: { id: session.id, revision: session.revision },
+    data: { revision: { increment: 1 } },
+  });
+  if (!count)
+    throw new AppError(
+      "Conversation changed. Please retry.",
+      409,
+      "SESSION_CHANGED",
+    );
 }
-
-module.exports = { saveMessage, getHistory, clearHistory };
+async function clearHistory(db, scope) {
+  const session = await getSession(db, scope);
+  const where = { user_id: session.owner, source: session.id };
+  await db.$transaction(async (tx) => {
+    await advance(tx, session);
+    await tx.conversation.deleteMany({ where });
+    await tx.summary.deleteMany({ where });
+    await tx.receipt.deleteMany({ where: { session: session.id } });
+    await tx.outbox.create({
+      data: { channel: "reinvy:memory:cleared", payload: scope },
+    });
+  });
+}
+module.exports = { getSession, getHistory, clearHistory, advance };
